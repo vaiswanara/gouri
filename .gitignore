@@ -1,0 +1,25 @@
+# Personal audio and media must stay on the device.
+*.mp3
+*.m4a
+*.wav
+*.aac
+*.flac
+*.ogg
+*.opus
+*.aiff
+*.caf
+*.mp4
+*.m4b
+*.zip
+# Local secrets and certificates
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crt
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
+.wrangler/
