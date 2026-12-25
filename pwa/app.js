@@ -1,7 +1,13 @@
 import {parseCommand,matchTracks,normalize} from './commands.js';
 import * as db from './db.js';
-import {voiceSession} from './voice.js?v=1.0.1';
-const $=id=>document.getElementById(id), audio=$('audio');
+import {voiceSession} from './voice.js?v=1.0.2';
+import {BufferPlayer,PlayerRouter,isAppleMobile} from './player.js?v=1.0.2';
+const $=id=>document.getElementById(id), ios=isAppleMobile(), AudioContextClass=window.AudioContext||window.webkitAudioContext;
+const bufferPlayer=ios&&AudioContextClass?new BufferPlayer({Context:AudioContextClass}):null;
+const audio=new PlayerRouter($('audio'),bufferPlayer);
+const MAX_VOICE_FILE=8*1024*1024;
+const preferVoiceMode=()=>ios&&!!bufferPlayer&&$('iosMode').value==='voice';
+function unlockVoiceAudio(){if(preferVoiceMode())bufferPlayer.unlock().catch(()=>{});}
 let tracks=[], currentId=null, currentURL=null, loadToken=0, favoritesOnly=false, editId=null, activeVoice=null, timerDeadline=0, timerTimeout=null, importBusy=false;
 const status=message=>{$('status').textContent=message;};
 const current=()=>tracks.find(t=>t.id===currentId);
@@ -22,12 +28,12 @@ function render(){
 function syncTime(){const dur=audio.duration;const valid=Number.isFinite(dur)&&dur>0;$('seek').disabled=!valid;$('seek').max=valid?dur:100;$('seek').value=valid?audio.currentTime:0;$('elapsed').textContent=fmt(audio.currentTime);$('duration').textContent=fmt(dur);if(timerDeadline&&Date.now()>=timerDeadline)expireTimer();updatePosition();}
 function updatePosition(){if(!('mediaSession' in navigator)||!Number.isFinite(audio.duration)||audio.duration<=0)return;try{navigator.mediaSession.setPositionState({duration:audio.duration,position:Math.min(audio.currentTime,audio.duration),playbackRate:audio.playbackRate});}catch{}}
 function mediaMetadata(){if(!('mediaSession' in navigator))return;const t=current();try{navigator.mediaSession.metadata=t?new MediaMetadata({title:t.title,artist:'Gouri Audio Library',album:t.playlist||'Local Audio'}):null;navigator.mediaSession.playbackState=t?(audio.paused?'paused':'playing'):'none';}catch{}}
-async function playLoaded(){if(!audio.src)return;try{await audio.play();status(`Playing ${current()?.title||'audio'}`);}catch(e){if(e.name==='NotAllowedError')status('iOS requires a tap to start playback. Tap the large Play button.');else if(e.name!=='AbortError')status(`Unable to play this file: ${e.message}`);}}
+async function playLoaded(){if(!audio.src)return;try{await audio.play();status(`Playing ${current()?.title||'audio'}${ios?audio.bufferedMode?' · iOS voice mode':' · standard audio mode':''}`);}catch(e){if(e.name==='NotAllowedError')status('iOS requires a tap to start playback. Tap the large Play button.');else if(e.name!=='AbortError')status(`Unable to play this file: ${e.message}`);}}
 function releaseAudio(){loadToken++;audio.pause();audio.removeAttribute('src');audio.load();if(currentURL)URL.revokeObjectURL(currentURL);currentURL=null;}
-async function playTrack(id){const t=tracks.find(x=>x.id===id);if(!t)return;if(id===currentId&&currentURL){await playLoaded();return;}releaseAudio();currentId=id;const token=loadToken;render();status(`Loading ${t.title}…`);try{const blob=await db.getAudio(id);if(token!==loadToken)return;if(!blob)throw new Error('Audio data missing; re-import this track.');currentURL=URL.createObjectURL(blob);audio.src=currentURL;mediaMetadata();await playLoaded();}catch(e){if(token===loadToken)status(e.message);}}
+async function playTrack(id){unlockVoiceAudio();const t=tracks.find(x=>x.id===id);if(!t)return;if(id===currentId&&currentURL){await playLoaded();return;}releaseAudio();currentId=id;const token=loadToken;render();status(`Loading ${t.title}…`);try{const blob=await db.getAudio(id);if(token!==loadToken)return;if(!blob)throw new Error('Audio data missing; re-import this track.');audio.select(preferVoiceMode()&&blob.size<=MAX_VOICE_FILE);if(preferVoiceMode()&&!audio.bufferedMode)status('Large track: standard audio mode; repeated iOS speech commands may be unreliable.');currentURL=URL.createObjectURL(blob);audio.src=currentURL;mediaMetadata();await playLoaded();}catch(e){if(token===loadToken)status(e.message);}}
 function pause(){audio.pause();status('Paused');}
 function stop(){releaseAudio();mediaMetadata();render();syncTime();status('Stopped');}
-function resume(){if(currentId&&currentURL)return playLoaded();const t=current()||queue()[0]||ordered()[0];if(t)return playTrack(t.id);status('Import an audio file first.');}
+function resume(){unlockVoiceAudio();if(currentId&&currentURL)return playLoaded();const t=current()||queue()[0]||ordered()[0];if(t)return playTrack(t.id);status('Import an audio file first.');}
 let selectedQueue=null;
 function queue(){if(selectedQueue){const filtered=selectedQueue.map(id=>tracks.find(t=>t.id===id)).filter(Boolean);return filtered.length?filtered:ordered();}return ordered();}
 function move(direction,auto=false){const list=queue();if(!list.length){status('Your audio library is empty.');return;}const index=list.findIndex(t=>t.id===currentId);if(auto&&index===list.length-1){status('End of queue');return;}const i=index<0?(direction===1?0:list.length-1):(index+direction+list.length)%list.length;return playTrack(list[i].id);}
@@ -50,13 +56,13 @@ function listen(){
  if(activeVoice?.active){activeVoice.stop();return;}
  if(!Speech){status('Speech Recognition is unavailable here. Tap the command field and use your keyboard microphone.');$('commandInput').focus();return;}
  if(!window.isSecureContext){status('Voice recognition needs trusted HTTPS. Use keyboard dictation for LAN HTTP.');$('commandInput').focus();return;}
- const wasPlaying=!audio.paused,oldId=currentId;let session;
+ unlockVoiceAudio();const wasPlaying=!audio.paused,oldId=currentId;let session;
  const restorePlayback=()=>{if(wasPlaying&&oldId===currentId&&currentURL&&audio.paused)audio.play().catch(()=>{});};
  // Pause before asking Safari for microphone access; this avoids changing audio sessions mid-capture.
  if(wasPlaying)audio.pause();
  $('commandInput').value='';
  try{
-  session=voiceSession({Speech,lang:$('language').value,
+  session=voiceSession({Speech,lang:$('language').value,naturalEnd:ios,
    onStage:(label,hint)=>{voiceUI(true,label,hint);status(hint);},
    onTranscript:transcript=>{$('commandInput').value=transcript;},
    onComplete:transcript=>{activeVoice=null;voiceUI(false,'Tap to speak',`Last heard: ${transcript}`);status(`Received: ${transcript}`);if(['unknown','seek','timer','cancelTimer'].includes(parseCommand(transcript).action))restorePlayback();runCommand(transcript);},
@@ -64,11 +70,12 @@ function listen(){
   });activeVoice=session;session.start();
  }catch(e){activeVoice=null;voiceUI(false,'Tap to speak','Use keyboard dictation if needed.');status(`Voice unavailable: ${e.message}`);restorePlayback();}
 }
+$('iosModeRow').hidden=!ios||!bufferPlayer;try{$('iosMode').value=localStorage.getItem('gouri.iosMode')||'voice';}catch{}$('iosMode').onchange=()=>{try{localStorage.setItem('gouri.iosMode',$('iosMode').value);}catch{}stop();status('Playback mode changed. Select a track again.');};
 $('mic').onclick=listen;try{$('language').value=localStorage.getItem('gouri.language')||'en-IN';}catch{}$('language').onchange=()=>{if(activeVoice?.active)activeVoice.cancel();try{localStorage.setItem('gouri.language',$('language').value);}catch{}};
 $('toggle').onclick=()=>audio.paused?resume():pause();$('stop').onclick=stop;$('previous').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('back15').onclick=()=>seekBy(-15);$('forward15').onclick=()=>seekBy(15);$('seek').oninput=()=>{if(Number.isFinite(audio.duration))audio.currentTime=Number($('seek').value);};$('favoriteCurrent').onclick=()=>currentId&&toggleFavorite(currentId);$('timer').onchange=()=>setTimer(Number($('timer').value));$('search').oninput=render;$('playlist').onchange=()=>{selectedQueue=$('playlist').value?ordered().filter(t=>t.playlist===$('playlist').value).map(t=>t.id):null;render();};$('filterFavorite').onclick=()=>{favoritesOnly=!favoritesOnly;$('filterFavorite').setAttribute('aria-pressed',String(favoritesOnly));render();};$('installHelp').onclick=()=>$('help').showModal();$('closeHelp').onclick=()=>$('help').close();
 ['timeupdate','loadedmetadata','durationchange','seeking'].forEach(event=>audio.addEventListener(event,syncTime));['play','pause','ended'].forEach(event=>audio.addEventListener(event,()=>{render();mediaMetadata();}));audio.addEventListener('ended',()=>move(1,true));audio.addEventListener('error',()=>{if(currentURL)status('Audio format cannot be decoded on this device. Try MP3 or M4A.');});
 if('mediaSession'in navigator){for(const [name,handler] of Object.entries({play:resume,pause,stop,nexttrack:()=>move(1),previoustrack:()=>move(-1),seekbackward:e=>seekBy(-(e.seekOffset||15)),seekforward:e=>seekBy(e.seekOffset||15),seekto:e=>{if(Number.isFinite(audio.duration))audio.currentTime=Math.min(audio.duration,Math.max(0,e.seekTime));}})){try{navigator.mediaSession.setActionHandler(name,handler);}catch{}}}
-function connection(){ $('offlineStatus').textContent=navigator.onLine?'Online · v1.0.1':'Offline · v1.0.1'; }window.addEventListener('online',connection);window.addEventListener('offline',connection);connection();
+function connection(){ $('offlineStatus').textContent=navigator.onLine?'Online · v1.0.2':'Offline · v1.0.2'; }window.addEventListener('online',connection);window.addEventListener('offline',connection);connection();
 if('serviceWorker'in navigator&&window.isSecureContext){navigator.serviceWorker.register('./sw.js').catch(e=>{$('storageStatus').textContent=`Offline setup unavailable: ${e.message}`;});}else $('storageStatus').textContent='LAN preview · HTTPS needed for offline installation';
 if(!Speech||!window.isSecureContext)$('voiceHint').textContent='Use keyboard dictation or a trusted HTTPS browser.';
 try{tracks=await db.allTracks();render();status(tracks.length?'Library ready.':'Ready. Import audio to get started.');}catch(e){status(`Local storage unavailable: ${e.message}`);$('files').disabled=true;}
